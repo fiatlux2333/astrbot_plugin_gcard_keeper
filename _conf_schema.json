@@ -1,0 +1,121 @@
+{
+  "notification": {
+    "type": "string",
+    "description": "名片变更通知发给谁",
+    "hint": "有人改群名片时，要不要通知你？\n• 留空 = 不通知（推荐只自己用时可不填）\n• original = 通知发回被改名片的那个群\n• guild:群号 = 固定发到指定群，例如 guild:123456\n• private:QQ号 = 私聊发给你，例如 private:741028045\n【推荐】想第一时间知道：填 private:你的QQ号；不想刷屏：留空。",
+    "default": ""
+  },
+  "notification_message": {
+    "type": "text",
+    "description": "通知消息怎么写",
+    "hint": "通知里显示的文字模板。可用变量（会自动替换成真实内容）：\n• {userName} 成员显示名\n• {userId} 成员QQ号\n• {guildName} 群名称\n• {guildId} 群号\n• {oldCard} 改之前的名片\n• {newCard} 改之后的名片\n【推荐】直接用默认模板即可，不必改。",
+    "default": "群:{guildName}({guildId})\n用户:{userName}({userId})\n名片:{newCard}({oldCard})"
+  },
+  "bot_nickname": {
+    "type": "string",
+    "description": "机器人固定群名片",
+    "hint": "希望机器人在每个群里显示的固定昵称，例如「小助手」。\n留空 = 不保护机器人名片，下面两个「恢复机器人名片」开关也无效。\n【推荐】想让机器人名字固定不变：填上你要的名片，并打开下面两个恢复开关。",
+    "default": ""
+  },
+  "revert_on_ready": {
+    "type": "bool",
+    "description": "启动时恢复机器人名片",
+    "hint": "插件加载 / 机器人连上后，自动把机器人在各群的名片改回上面的「固定群名片」。\n需要先填写「机器人固定群名片」。\n【推荐】开启（true）。",
+    "default": false
+  },
+  "revert_on_update": {
+    "type": "bool",
+    "description": "机器人名片被改后自动恢复",
+    "hint": "有人（或系统）把机器人的群名片改掉时，立刻改回固定名片。\n需要先填写「机器人固定群名片」。\n【推荐】开启（true）。",
+    "default": false
+  },
+  "revert_forbidden": {
+    "type": "bool",
+    "description": "恢复违规成员名片",
+    "hint": "成员新名片如果命中下方「违规正则」，就自动改回改之前的旧名片。\n⚠️ 机器人必须是该群的管理员或群主，否则改不了别人的名片。\n【推荐】群里有广告/引流昵称困扰时开启，并配置下方正则；没有需求就关着。",
+    "default": false
+  },
+  "revert_exclude_guilds": {
+    "type": "list",
+    "description": "不处理的排除群号",
+    "hint": "填群号后，这些群不做：机器人名片恢复、通用成员恢复、定时轮询。\n适合测试群、管理群等不想被插件动名片的群。\n【推荐】没有特殊群就留空；有要放过的群再添加群号。",
+    "default": []
+  },
+  "forbidden_keywords": {
+    "type": "list",
+    "description": "各群违规名片规则（正则）",
+    "hint": "配合「恢复违规成员名片」使用。每条规则填：\n• 群号 guild_id\n• 正则 pattern（Python 正则，例如 广告|引流|加微信）\n同一群可以加多条，命中任意一条就算违规。\n【推荐】不会写正则时，用简单关键词并用 | 连接，例如：广告|引流|加V|微信。无效正则会在日志报错并被忽略。",
+    "default": [],
+    "items": {
+      "type": "object",
+      "properties": {
+        "guild_id": {
+          "type": "string",
+          "description": "群号",
+          "hint": "要监管的 QQ 群号。"
+        },
+        "pattern": {
+          "type": "string",
+          "description": "违规关键词正则",
+          "hint": "Python 正则。例：广告|引流  或  (?i)色情（(?i) 表示不区分大小写）。"
+        }
+      }
+    }
+  },
+  "revert_protected": {
+    "type": "bool",
+    "description": "锁定指定成员名片",
+    "hint": "对下方「保护成员列表」里的人，名片一旦被改，就强制改回你指定的名片。\n适合群主、管理员、固定身份成员。\n⚠️ 机器人必须是该群管理员或群主。\n【推荐】只想锁几个人时开启；想锁全群请用「恢复所有成员名片变更」。",
+    "default": false
+  },
+  "revert_all_member_cards": {
+    "type": "bool",
+    "description": "恢复所有成员名片变更",
+    "hint": "通用模式：群里任何人改群昵称，都自动改回旧名片（机器人自己除外）。\n优先级：成员锁定 > 本项 > 违规恢复。\n⚠️ 机器人必须是管理员/群主；排除群列表里的群不会处理。\n【推荐】管理很严、不允许随便改昵称时开启；普通群建议关闭，否则成员会觉得改不了名片。",
+    "default": false
+  },
+  "protected_members": {
+    "type": "list",
+    "description": "保护成员名片列表",
+    "hint": "配合「锁定指定成员名片」使用。每条填：\n• 群号 guild_id\n• QQ号 user_id\n• 期望名片 card（被改时改回这个）\n【推荐】只添加需要固定昵称的少数成员，不要把整群人都加进来。",
+    "default": [],
+    "items": {
+      "type": "object",
+      "properties": {
+        "guild_id": {
+          "type": "string",
+          "description": "群号",
+          "hint": "该成员所在的 QQ 群号。"
+        },
+        "user_id": {
+          "type": "string",
+          "description": "成员QQ号",
+          "hint": "要锁定名片的成员 QQ 号。"
+        },
+        "card": {
+          "type": "string",
+          "description": "期望群名片",
+          "hint": "希望他一直显示的群名片，例如「小明」。"
+        }
+      }
+    }
+  },
+  "poll_enabled": {
+    "type": "bool",
+    "description": "定时轮询检测（兜底）",
+    "hint": "有时协议端会丢「名片变更」事件，插件收不到就不会恢复。打开后会定期主动查成员列表对比名片。\n会多调用接口，大群稍有压力。\n【推荐】发现「有时改了名片没被恢复」时开启；事件正常则可关闭。",
+    "default": false
+  },
+  "poll_interval": {
+    "type": "int",
+    "description": "轮询间隔（秒）",
+    "hint": "每隔多少秒查一次成员名片。最小 30 秒，默认 300（5 分钟）。\n填太小会增加 QQ 协议端压力。\n【推荐】300；网络不稳可 120～180；不要长期小于 60。",
+    "default": 300
+  },
+  "poll_guilds": {
+    "type": "list",
+    "description": "只轮询这些群",
+    "hint": "填群号 = 只检查这些群；留空 = 检查机器人所在的全部群。\n【推荐】群很多时只填需要守护的几个群号，省资源。",
+    "default": []
+  }
+}
