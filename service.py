@@ -29,6 +29,9 @@ class GroupCardKeeper:
         self._group_name_cache: dict[int, str] = {}
         self._cache_lock = asyncio.Lock()
         self._warned_no_permission: set[int] = set()
+        # 记录本插件最近一次主动写入的名片值，用于识别并忽略随之而来的回声 notice，
+        # 避免机器人自己改名片被当成一次真实变更而重复通知。键为 (群号, 成员)。
+        self._self_set_cards: dict[tuple[int, int], str] = {}
 
     async def restore_bot_cards_on_ready(self) -> bool:
         if not self.settings.revert_on_ready or not self.settings.bot_nickname:
@@ -47,7 +50,7 @@ class GroupCardKeeper:
             if group_name:
                 self._group_name_cache[guild_id] = group_name
             try:
-                await self.client.set_group_card(
+                await self._apply_card(
                     guild_id, self.self_id, self.settings.bot_nickname
                 )
             except Exception as exc:
@@ -77,11 +80,17 @@ class GroupCardKeeper:
 
     async def _resolve_poll_guilds(self) -> list[int]:
         if self.settings.poll_guilds:
-            return [
-                int(gid)
-                for gid in self.settings.poll_guilds
-                if str(gid) not in self.settings.revert_exclude_guilds
-            ]
+            # 逐条解析：单个非数字群号只跳过并告警，不影响其余群的轮询。
+            result: list[int] = []
+            for gid in self.settings.poll_guilds:
+                if str(gid) in self.settings.revert_exclude_guilds:
+                    continue
+                guild_id = self._as_id(gid)
+                if guild_id is None:
+                    self.logger.warning("轮询群号 %r 不是有效数字，已跳过。", gid)
+                    continue
+                result.append(guild_id)
+            return result
         groups = await self.client.get_group_list()
         result: list[int] = []
         for group in groups:
@@ -167,6 +176,11 @@ class GroupCardKeeper:
         if guild_id is None or user_id is None or old_card == new_card:
             return
 
+        if self._consume_self_echo(guild_id, user_id, new_card):
+            # 回声事件：名片已是本插件刚写入的值，只刷新缓存基线，不重复恢复/通知。
+            await self._set_cached_card(guild_id, user_id, new_card)
+            return
+
         cache_value = new_card
         if user_id == self.self_id:
             if await self._restore_bot_card(guild_id, new_card):
@@ -204,9 +218,7 @@ class GroupCardKeeper:
         ):
             return False
         try:
-            await self.client.set_group_card(
-                guild_id, self.self_id, self.settings.bot_nickname
-            )
+            await self._apply_card(guild_id, self.self_id, self.settings.bot_nickname)
         except Exception as exc:
             self.logger.error("恢复群 %s 的机器人名片失败：%s", guild_id, exc)
             return False
@@ -227,7 +239,7 @@ class GroupCardKeeper:
         if not await self._bot_is_admin(guild_id):
             return False
         try:
-            await self.client.set_group_card(guild_id, user_id, expected)
+            await self._apply_card(guild_id, user_id, expected)
             self.logger.info(
                 "已恢复群 %s 成员 %s 的名片为锁定值：%s",
                 guild_id,
@@ -255,7 +267,7 @@ class GroupCardKeeper:
         if not await self._bot_is_admin(guild_id):
             return False
         try:
-            await self.client.set_group_card(guild_id, user_id, baseline)
+            await self._apply_card(guild_id, user_id, baseline)
             self.logger.info(
                 "已恢复群 %s 成员 %s 的名片为基线值：%s",
                 guild_id,
@@ -284,7 +296,7 @@ class GroupCardKeeper:
         if not await self._bot_is_admin(guild_id):
             return False
         try:
-            await self.client.set_group_card(guild_id, user_id, old_card)
+            await self._apply_card(guild_id, user_id, old_card)
         except Exception as exc:
             self.logger.error("恢复群 %s 的成员名片失败：%s", guild_id, exc)
             return False
@@ -327,6 +339,31 @@ class GroupCardKeeper:
     ) -> None:
         async with self._cache_lock:
             self._card_cache.setdefault(guild_id, {})[user_id] = card
+
+    async def _apply_card(self, guild_id: int, user_id: int, card: str) -> None:
+        """由本插件主动写名片：写入后记录期望值，用于识别随之而来的回声 notice。
+
+        记录放在写入成功之后，回声事件必然晚于本次调用返回，因此不存在先收到
+        回声再落记录的竞态。异常沿用调用方原有的 try/except 处理。
+        """
+        await self.client.set_group_card(guild_id, user_id, card)
+        self._self_set_cards[(guild_id, user_id)] = card
+
+    def _consume_self_echo(
+        self, guild_id: int, user_id: int, new_card: str
+    ) -> bool:
+        """识别并消费机器人自身 set_group_card 触发的回声 notice。
+
+        协议端在机器人改名片后会再推一条 group_card 通知；若不区分会导致
+        重复通知（及无意义的二次恢复判定）。以最近一次主动写入的期望值比对，
+        命中即视为回声并消费该记录（同步无 await，事件循环内为原子操作）。
+        """
+        key = (guild_id, user_id)
+        expected = self._self_set_cards.get(key)
+        if expected is not None and expected == new_card:
+            del self._self_set_cards[key]
+            return True
+        return False
 
     async def _notify(
         self,

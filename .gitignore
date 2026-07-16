@@ -17,3 +17,7 @@ env/
 *.egg-info/
 dist/
 build/
+
+# 开发调试产物
+.tmp_test/
+.playwright-mcp/
