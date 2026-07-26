@@ -3,7 +3,7 @@ display_name: 群名片守护
 desc: 检测群名片变更，支持通知、机器人名片保护、违规名片恢复、成员名片锁定、通用名片恢复和定时轮询检测。
 short_desc: 守护群成员与机器人的群名片。
 version: 1.3.3
-author: Yis_Rime, fiatlux2333
+author: 牡蛎
 repo: https://github.com/fiatlux2333/astrbot_plugin_gcard_keeper
 astrbot_version: ">=4.26.5,<5"
 support_platforms:
