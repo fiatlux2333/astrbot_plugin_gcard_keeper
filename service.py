@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
+from time import monotonic
 from typing import Any
 
 try:
@@ -14,6 +15,8 @@ except ImportError:
 
 
 class GroupCardKeeper:
+    _MEMBERSHIP_RECHECK_INTERVAL = 300
+
     def __init__(
         self,
         settings: PluginSettings,
@@ -29,6 +32,104 @@ class GroupCardKeeper:
         self._group_name_cache: dict[int, str] = {}
         self._cache_lock = asyncio.Lock()
         self._warned_no_permission: set[int] = set()
+        self._departed_guilds: set[int] = set()
+        self._missing_poll_guilds: set[int] = set()
+        self._poll_retry_after: dict[int, float] = {}
+        self._poll_retry_delay: dict[int, int] = {}
+        # revision 保护查询期间的新缓存，generation 隔离退群/重入前后的请求。
+        self._group_revisions: dict[int, int] = {}
+        self._group_generations: dict[int, int] = {}
+        self._membership_retry_after: dict[int, float] = {}
+
+    def _touch_group_state(self, guild_id: int) -> None:
+        self._group_revisions[guild_id] = self._group_revisions.get(guild_id, 0) + 1
+
+    def _clear_group_state(self, guild_id: int) -> None:
+        """同步清理群状态，调用时不跨越 await，避免与 notice/轮询交错。"""
+        self._group_generations[guild_id] = self._group_generations.get(guild_id, 0) + 1
+        self._touch_group_state(guild_id)
+        self._card_cache.pop(guild_id, None)
+        self._group_name_cache.pop(guild_id, None)
+        self._warned_no_permission.discard(guild_id)
+        self._poll_retry_after.pop(guild_id, None)
+        self._poll_retry_delay.pop(guild_id, None)
+
+    async def handle_group_membership_notice(
+        self, raw_event: Mapping[str, Any]
+    ) -> None:
+        """仅处理当前账号自身的退群/入群，防止协议端旧群列表重新启用已退群。"""
+        if (
+            raw_event.get("post_type") != "notice"
+            or self._as_id(raw_event.get("user_id")) != self.self_id
+        ):
+            return
+        guild_id = self._as_id(raw_event.get("group_id"))
+        notice_type = raw_event.get("notice_type")
+        if guild_id is None or notice_type not in {"group_decrease", "group_increase"}:
+            return
+        self._clear_group_state(guild_id)
+        if notice_type == "group_decrease":
+            if guild_id not in self._departed_guilds:
+                self.logger.info(
+                    "账号 %s 已退出群 %s，停止该群轮询并清理名片缓存。",
+                    self.self_id,
+                    guild_id,
+                )
+            self._departed_guilds.add(guild_id)
+            self._membership_retry_after[guild_id] = (
+                monotonic() + self._MEMBERSHIP_RECHECK_INTERVAL
+            )
+        else:
+            self._departed_guilds.discard(guild_id)
+            self._missing_poll_guilds.discard(guild_id)
+            self._membership_retry_after.pop(guild_id, None)
+
+    async def _recheck_departed_group(self, guild_id: int) -> bool:
+        """限频复核自身成员信息，避免漏掉入群通知后永久停用该群。"""
+        if guild_id not in self._departed_guilds:
+            return True
+        now = monotonic()
+        if now < self._membership_retry_after.get(guild_id, 0):
+            return False
+        generation = self._group_generations.get(guild_id, 0)
+        # await 前预留下一次复核时间，使并发轮询/notice 共用限频。
+        self._membership_retry_after[guild_id] = now + self._MEMBERSHIP_RECHECK_INTERVAL
+        try:
+            member = await self.client.get_group_member_info(
+                guild_id, self.self_id, no_cache=True
+            )
+        except Exception as exc:
+            self.logger.debug(
+                "账号 %s 群 %s 的成员身份复核失败，保持暂停：%s",
+                self.self_id,
+                guild_id,
+                str(exc) or repr(exc),
+            )
+            return False
+        if self._group_generations.get(guild_id, 0) != generation:
+            return False
+        if (
+            not isinstance(member, Mapping)
+            or self._as_id(member.get("group_id")) != guild_id
+            or self._as_id(member.get("user_id")) != self.self_id
+            or member.get("role") not in {"member", "admin", "owner"}
+        ):
+            return False
+        self._clear_group_state(guild_id)
+        self._departed_guilds.discard(guild_id)
+        self._missing_poll_guilds.discard(guild_id)
+        self._membership_retry_after.pop(guild_id, None)
+        self.logger.info(
+            "账号 %s 已确认在群 %s 中，解除退群暂停并重新建立名片基线。",
+            self.self_id,
+            guild_id,
+        )
+        return True
+
+    async def recheck_departed_groups(self) -> None:
+        """重连时复核已到期的退群标记，也适用于未开启轮询的账号。"""
+        for guild_id in list(self._departed_guilds):
+            await self._recheck_departed_group(guild_id)
 
     async def restore_bot_cards_on_ready(self) -> bool:
         if not self.settings.revert_on_ready or not self.settings.bot_nickname:
@@ -66,7 +167,11 @@ class GroupCardKeeper:
         try:
             guild_ids = await self._resolve_poll_guilds()
         except Exception as exc:
-            self.logger.error("轮询群名片：获取群列表失败：%s", exc)
+            self.logger.error(
+                "账号 %s 轮询群名片：获取群列表失败：%s",
+                self.self_id,
+                str(exc) or repr(exc),
+            )
             return 0
         changed = 0
         for guild_id in guild_ids:
@@ -76,37 +181,103 @@ class GroupCardKeeper:
         return changed
 
     async def _resolve_poll_guilds(self) -> list[int]:
-        if self.settings.poll_guilds:
-            return [
-                int(gid)
-                for gid in self.settings.poll_guilds
-                if str(gid) not in self.settings.revert_exclude_guilds
-            ]
+        # 配置是筛选条件，不能代替当前账号实际加入的群列表。
+        revisions = self._group_revisions.copy()
         groups = await self.client.get_group_list()
-        result: list[int] = []
+        joined: dict[int, str] = {}
         for group in groups:
-            guild_id = self._as_id(group.get("group_id"))
-            if (
-                guild_id is None
-                or str(guild_id) in self.settings.revert_exclude_guilds
-            ):
+            if not isinstance(group, Mapping):
                 continue
-            group_name = self._as_text(group.get("group_name"))
+            guild_id = self._as_id(group.get("group_id"))
+            if guild_id is None:
+                continue
+            if not await self._recheck_departed_group(guild_id):
+                continue
+            joined[guild_id] = self._as_text(group.get("group_name"))
+        configured = {
+            guild_id
+            for value in self.settings.poll_guilds
+            if (guild_id := self._as_id(value)) is not None
+        }
+        excluded = {
+            guild_id
+            for value in self.settings.revert_exclude_guilds
+            if (guild_id := self._as_id(value)) is not None
+        }
+        missing = configured - joined.keys() - excluded
+        for guild_id in sorted(missing - self._missing_poll_guilds):
+            self.logger.info(
+                "账号 %s 的群列表中没有配置的轮询群 %s，已跳过；请核对是否已退群。",
+                self.self_id,
+                guild_id,
+            )
+        self._missing_poll_guilds = missing
+        active = set(joined) - excluded
+        if self.settings.poll_guilds:
+            active &= configured
+        tracked = (
+            self._card_cache.keys()
+            | self._group_name_cache.keys()
+            | self._poll_retry_after.keys()
+            | self._warned_no_permission
+        )
+        # 未列入轮询的已加入群仍可能通过 notice 守护，不能清掉它们的基线。
+        for guild_id in tracked - joined.keys():
+            # 旧列表不应覆盖查询期间刚收到的通知或刚写入的基线。
+            if self._group_revisions.get(guild_id, 0) == revisions.get(guild_id, 0):
+                self._clear_group_state(guild_id)
+        for guild_id in active:
+            group_name = joined[guild_id]
             if group_name:
                 self._group_name_cache[guild_id] = group_name
-            result.append(guild_id)
-        return result
+        return sorted(active)
 
     async def _poll_single_group(self, guild_id: int) -> int:
-        try:
-            members = await self.client.get_group_member_list(
-                guild_id, no_cache=True
-            )
-        except Exception as exc:
-            self.logger.error("轮询群 %s 成员列表失败：%s", guild_id, exc)
+        if (
+            guild_id in self._departed_guilds
+            or monotonic() < self._poll_retry_after.get(guild_id, 0)
+        ):
             return 0
+        generation = self._group_generations.get(guild_id, 0)
+        try:
+            members = await self.client.get_group_member_list(guild_id, no_cache=True)
+        except Exception as exc:
+            if self._group_generations.get(guild_id, 0) != generation:
+                return 0
+            detail = str(exc) or repr(exc)
+            error = f"{detail} {getattr(exc, 'result', '')}".upper()
+            if "AUTHORITY_FAIL" in error or "0X899" in error:
+                previous_delay = self._poll_retry_delay.get(guild_id, 0)
+                delay = min(
+                    max(1800, self.settings.poll_interval, previous_delay * 2), 21600
+                )
+                self._poll_retry_delay[guild_id] = delay
+                self._poll_retry_after[guild_id] = monotonic() + delay
+                log = self.logger.debug if previous_delay else self.logger.warning
+                log(
+                    "账号 %s 轮询群 %s 成员列表被拒绝，%s 秒后重试"
+                    "（持续失败时退避至最长 6 小时）；请核对群成员身份及接口权限：%s",
+                    self.self_id,
+                    guild_id,
+                    delay,
+                    detail,
+                )
+            else:
+                self.logger.error(
+                    "账号 %s 轮询群 %s 成员列表失败：%s", self.self_id, guild_id, detail
+                )
+            return 0
+        if self._group_generations.get(guild_id, 0) != generation:
+            return 0
+        if self._poll_retry_delay.pop(guild_id, None) is not None:
+            self._poll_retry_after.pop(guild_id, None)
+            self.logger.info(
+                "账号 %s 群 %s 的成员列表轮询已恢复。", self.self_id, guild_id
+            )
         changed = 0
         for member in members:
+            if self._group_generations.get(guild_id, 0) != generation:
+                break
             if not isinstance(member, dict):
                 continue
             user_id = self._as_id(member.get("user_id"))
@@ -119,6 +290,7 @@ class GroupCardKeeper:
                     # 首次见到该成员（首轮轮询或新入群）：以当前名片建立基线，不触发恢复，
                     # 避免把尚未记录基线的成员误“恢复”成空名片。
                     cache[user_id] = new_card
+                    self._touch_group_state(guild_id)
                     continue
                 old_card = cache[user_id]
                 if old_card == new_card:
@@ -127,8 +299,9 @@ class GroupCardKeeper:
             restored_to = await self._restore_on_poll(
                 guild_id, user_id, old_card, new_card
             )
-            async with self._cache_lock:
-                self._card_cache.setdefault(guild_id, {})[user_id] = restored_to
+            if self._group_generations.get(guild_id, 0) != generation:
+                break
+            await self._set_cached_card(guild_id, user_id, restored_to)
             await self._notify(guild_id, user_id, old_card, new_card)
         return changed
 
@@ -166,6 +339,9 @@ class GroupCardKeeper:
         new_card = self._as_text(raw_event.get("card_new"))
         if guild_id is None or user_id is None or old_card == new_card:
             return
+        if not await self._recheck_departed_group(guild_id):
+            return
+        self._touch_group_state(guild_id)
 
         cache_value = new_card
         if user_id == self.self_id:
@@ -215,9 +391,7 @@ class GroupCardKeeper:
     async def _restore_protected_card(
         self, guild_id: int, user_id: int, new_card: str
     ) -> bool:
-        expected = self.settings.protected_cards.get(
-            (str(guild_id), str(user_id))
-        )
+        expected = self.settings.protected_cards.get((str(guild_id), str(user_id)))
         if (
             not self.settings.revert_protected
             or expected is None
@@ -320,13 +494,14 @@ class GroupCardKeeper:
             cache = self._card_cache.setdefault(guild_id, {})
             if user_id not in cache:
                 cache[user_id] = event_old_card
+                self._touch_group_state(guild_id)
             return cache[user_id]
 
-    async def _set_cached_card(
-        self, guild_id: int, user_id: int, card: str
-    ) -> None:
+    async def _set_cached_card(self, guild_id: int, user_id: int, card: str) -> None:
         async with self._cache_lock:
-            self._card_cache.setdefault(guild_id, {})[user_id] = card
+            if guild_id not in self._departed_guilds:
+                self._card_cache.setdefault(guild_id, {})[user_id] = card
+                self._touch_group_state(guild_id)
 
     async def _notify(
         self,
@@ -335,7 +510,7 @@ class GroupCardKeeper:
         old_card: str,
         new_card: str,
     ) -> None:
-        if not self.settings.notification.strip():
+        if guild_id in self._departed_guilds or not self.settings.notification.strip():
             return
         target = NotificationTarget.parse(self.settings.notification)
         if target is None:
@@ -346,9 +521,7 @@ class GroupCardKeeper:
         if not self.settings.notification_message.strip():
             return
         try:
-            member, group_name = await self._get_notification_context(
-                guild_id, user_id
-            )
+            member, group_name = await self._get_notification_context(guild_id, user_id)
             message = self._render_message(
                 member, group_name, guild_id, user_id, old_card, new_card
             )

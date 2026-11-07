@@ -66,7 +66,7 @@ git clone https://github.com/fiatlux2333/astrbot_plugin_gcard_keeper
 | `revert_all_member_cards` | bool | `false` | 任何成员的群昵称被修改时自动恢复为旧值（机器人须为群管理员/群主） |
 | `poll_enabled` | bool | `false` | 定时轮询检测名片变更（notice 事件丢失时的兜底方案） |
 | `poll_interval` | int | `300` | 轮询间隔秒数，最小 30 |
-| `poll_guilds` | list | `[]` | 轮询的群号列表，留空则轮询所有群 |
+| `poll_guilds` | list | `[]` | 轮询的群号列表，仅检查当前账号仍加入的群；留空则轮询所有已加入群 |
 
 `notification_message` 默认模板：
 
@@ -155,6 +155,16 @@ git clone https://github.com/fiatlux2333/astrbot_plugin_gcard_keeper
 
 作为 `group_card` notice 事件丢失时的**兜底方案**：启动后先建立名片基线，再每隔 `poll_interval` 秒主动拉取群成员列表，对比名片变化并触发恢复。`poll_guilds` 留空则轮询机器人所在的全部群。
 
+每轮都会先查询当前账号的群列表，再与 `poll_guilds` 取交集并排除 `revert_exclude_guilds`。配置中残留的已退群群号会自动跳过，同一缺失状态只提示一次。收到机器人自身退群/被踢通知后，立即停止该群后续轮询并清理基线；收到重新入群通知后可恢复轮询，并重新建立基线。多账号分别按各自的群列表筛选。
+
+若重新入群通知丢失，退群满 5 分钟后，后续轮询、重连或该群的名片通知会触发自身成员身份复核；同一账号、同一群每 5 分钟最多复核一次。复核使用 `get_group_member_info(no_cache=True)`，只有返回的群号、账号和成员角色都有效时，才解除暂停并重新建立基线；失败继续保持暂停，仅记录调试日志。轮询间隔大于 5 分钟时，复核随下一个轮询周期进行；未开启轮询时可由重连或名片通知触发。
+
+群列表查询期间新收到的通知和新写入的基线会被保留，避免较早的查询结果清掉新状态；退群前尚未返回的成员列表结果和错误，也不会用于重新入群后的状态。
+
+如果成员接口明确返回 `AUTHORITY_FAIL` / `0x899`，该群会进入退避：从 30 分钟或配置间隔中较大者起步（上限 6 小时），连续失败时加倍等待，到期后的下一轮再重试。首次告警、重复失败仅记调试日志，成功后恢复正常轮询。此错误本身不能区分已退群和接口权限不足，插件不会仅凭该错误永久删除群配置。其他群继续正常轮询。若退群通知丢失且协议端群列表仍有残留，请将该群加入 `revert_exclude_guilds`，或关闭已不需要的轮询。
+
+如果已经不需要轮询，请设置 `poll_enabled: false` 并重载插件。**仅将 `poll_guilds` 清空会变成轮询全部已加入群，不等于关闭。**
+
 > 首次轮询只建立缓存不触发恢复，避免启动时把所有名片都“恢复”一遍。轮询检测到的变化和 notice 事件走**同一套恢复逻辑**（保护 > 通用 > 违规）。
 
 ## ⚠️ 注意事项
@@ -170,14 +180,17 @@ git clone https://github.com/fiatlux2333/astrbot_plugin_gcard_keeper
 
 ## 🛠️ 技术实现
 
-- 直接在 aiocqhttp 上注册原生 `bot.on_notice()` 回调接收 `notice.group_card` 事件（绕过 AstrBot 消息管线：notice 被转成空消息后会在唤醒检查阶段被丢弃）
+- 直接在 aiocqhttp 上注册原生 `bot.on_notice()` 回调接收 `notice.group_card`、自身 `group_decrease` / `group_increase` 事件（绕过 AstrBot 消息管线：notice 被转成空消息后会在唤醒检查阶段被丢弃）
 - 定时轮询（`poll_enabled`）作为 notice 事件丢失的兜底：`asyncio.create_task` 启动后台循环，启动后先建基线，再每隔 `poll_interval` 秒调 `get_group_member_list` 对比缓存
 - 启动时通过 `on_platform_loaded` 与 `bot.on_websocket_connection` 钩子恢复机器人名片
 - notice 与 poll 共用加锁的名片缓存，处理结束后统一写入恢复目标/新名片，避免双通道重复通知
 - 检查机器人权限时调用 `get_group_member_info(no_cache=True)`，避免拿到缓存旧角色
 - 使用 `asyncio.Lock` 为每个 Bot 实例提供独立的恢复锁；`terminate` 时取消全部轮询任务
+- 重连复用同一账号的 keeper，并限频复核退群标记；卸载后的旧回调不再创建轮询任务
 - 通知侧缓存群名称，避免每次变更都全量拉取群列表
 - 配置项经 `PluginSettings` 统一解析，同群多条违规正则均保留；编译期收集无效正则并在 `initialize` 钩子统一报错
+
+本地回归验证（无需额外依赖）：`python3 -m unittest discover -s tests -v`。
 
 ## 📝 功能特性
 

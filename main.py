@@ -22,7 +22,7 @@ except ImportError:
     "astrbot_plugin_gcard_keeper",
     "Yis_Rime, fiatlux2333",
     "检测群名片变更，支持通知、机器人名片保护、违规名片恢复、成员名片锁定、通用名片恢复和定时轮询检测。",
-    "1.3.3",
+    "1.3.4",
 )
 class GroupCardKeeperPlugin(Star):
     def __init__(
@@ -35,6 +35,7 @@ class GroupCardKeeperPlugin(Star):
         self._ready_restore_locks: dict[int, asyncio.Lock] = {}
         self._registered_bots: set[int] = set()
         self._poll_tasks: dict[int, asyncio.Task] = {}
+        self._terminated = False
 
     async def initialize(self) -> None:
         for guild_id, error in self.settings.invalid_patterns.items():
@@ -42,6 +43,7 @@ class GroupCardKeeperPlugin(Star):
 
     async def terminate(self) -> None:
         """插件卸载/停用时取消后台轮询任务，避免热重载后任务泄漏。"""
+        self._terminated = True
         tasks = list(self._poll_tasks.values())
         self._poll_tasks.clear()
         for task in tasks:
@@ -56,6 +58,8 @@ class GroupCardKeeperPlugin(Star):
 
     @filter.on_platform_loaded()
     async def on_platform_loaded(self) -> None:
+        if self._terminated:
+            return
         for platform in self.context.platform_manager.get_insts():
             if platform.meta().name != "aiocqhttp":
                 continue
@@ -86,13 +90,25 @@ class GroupCardKeeperPlugin(Star):
         return keeper
 
     async def on_aiocqhttp_notice(self, bot: Any, event: Any) -> None:
-        """aiocqhttp 原生 notice 回调，直接接收群名片变更事件。"""
-        if not isinstance(event, Mapping):
+        """aiocqhttp 原生 notice 回调，接收群名片和自身群成员关系变更。"""
+        if self._terminated or not isinstance(event, Mapping):
             return
-        if (
-            event.get("post_type") != "notice"
-            or event.get("notice_type") != "group_card"
-        ):
+        if event.get("post_type") != "notice" or event.get("notice_type") not in {
+            "group_card",
+            "group_decrease",
+            "group_increase",
+        }:
+            return
+        self_id = event.get("self_id")
+        try:
+            numeric_self_id = int(self_id)
+        except (TypeError, ValueError):
+            logger.error("无法获取当前 OneBot 账号 ID，已忽略群通知事件。")
+            return
+        client = AiocqhttpOneBotClient(bot, numeric_self_id)
+        keeper = self._get_keeper(numeric_self_id, client)
+        if event.get("notice_type") != "group_card":
+            await keeper.handle_group_membership_notice(event)
             return
         logger.info(
             "收到群名片变更事件：群=%s 用户=%s 旧名片=%s 新名片=%s",
@@ -101,32 +117,36 @@ class GroupCardKeeperPlugin(Star):
             event.get("card_old"),
             event.get("card_new"),
         )
-        self_id = event.get("self_id")
-        try:
-            numeric_self_id = int(self_id)
-        except (TypeError, ValueError):
-            logger.error("无法获取当前 OneBot 账号 ID，已忽略群名片事件。")
-            return
-        client = AiocqhttpOneBotClient(bot, numeric_self_id)
-        keeper = self._get_keeper(numeric_self_id, client)
         await keeper.handle_group_card_notice(event)
 
     async def on_aiocqhttp_connect(self, bot: Any) -> None:
+        if self._terminated:
+            return
         try:
             login_client = AiocqhttpOneBotClient(bot, None)
             login_info = await login_client.get_login_info()
             self_id = int(login_info["user_id"])
             lock = self._ready_restore_locks.setdefault(self_id, asyncio.Lock())
             async with lock:
-                if self_id in self._ready_restored_bots:
+                if self._terminated:
                     return
                 client = AiocqhttpOneBotClient(bot, self_id)
-                keeper = GroupCardKeeper(self.settings, client, self_id, logger)
-                self._keepers[self_id] = keeper
-                restored = await keeper.restore_bot_cards_on_ready()
-                if restored:
-                    self._ready_restored_bots.add(self_id)
-                if self.settings.poll_enabled and self_id not in self._poll_tasks:
+                # 连接重试仍复用原 keeper，确保 notice 与轮询共享退群状态和基线。
+                keeper = self._get_keeper(self_id, client)
+                keeper.client = client
+                await keeper.recheck_departed_groups()
+                if self._terminated:
+                    return
+                if self_id not in self._ready_restored_bots:
+                    restored = await keeper.restore_bot_cards_on_ready()
+                    if restored:
+                        self._ready_restored_bots.add(self_id)
+                if self._terminated:
+                    return
+                poll_task = self._poll_tasks.get(self_id)
+                if self.settings.poll_enabled and (
+                    poll_task is None or poll_task.done()
+                ):
                     task = asyncio.create_task(self._poll_loop(keeper, self_id))
                     self._poll_tasks[self_id] = task
         except Exception:
@@ -134,9 +154,7 @@ class GroupCardKeeperPlugin(Star):
 
     async def _poll_loop(self, keeper: GroupCardKeeper, self_id: int) -> None:
         interval = self.settings.poll_interval
-        logger.info(
-            "启动群名片定时轮询：账号=%d 间隔=%ds", self_id, interval
-        )
+        logger.info("启动群名片定时轮询：账号=%d 间隔=%ds", self_id, interval)
         # 启动后先建基线缓存，再按间隔轮询，避免白白等一个完整周期。
         first_pass = True
         while True:
