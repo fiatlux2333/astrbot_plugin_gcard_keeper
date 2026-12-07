@@ -1,11 +1,12 @@
 import asyncio
 import importlib.util
-import logging
 import sys
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+
+from helpers import make_logger
 
 from service import GroupCardKeeper
 
@@ -14,7 +15,7 @@ from service import GroupCardKeeper
 def load_plugin_class():
     api = ModuleType("astrbot.api")
     api.AstrBotConfig = dict
-    api.logger = Mock(spec=logging.Logger)
+    api.logger = make_logger()
     event = ModuleType("astrbot.api.event")
     event.filter = SimpleNamespace(on_platform_loaded=lambda: lambda fn: fn)
     star = ModuleType("astrbot.api.star")

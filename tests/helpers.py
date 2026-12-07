@@ -1,7 +1,12 @@
 import asyncio
 from collections import defaultdict
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+
+
+def make_logger() -> Mock:
+    """仅模拟插件使用的日志接口，不创建日志器。"""
+    return Mock(spec=["debug", "info", "warning", "error", "exception"])
 
 
 class FakeBot:

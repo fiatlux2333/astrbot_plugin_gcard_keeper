@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from time import monotonic
@@ -41,7 +40,7 @@ class GroupCardKeeper:
         settings: PluginSettings,
         client: OneBotClient,
         self_id: int,
-        logger: logging.Logger,
+        logger: Any,
     ) -> None:
         self.settings = settings
         self.client = client

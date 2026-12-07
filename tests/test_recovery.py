@@ -1,8 +1,8 @@
 import asyncio
-import logging
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
+from helpers import make_logger
 from test_regressions import make_client, notice
 
 from config import PluginSettings
@@ -12,7 +12,7 @@ from service import GroupCardKeeper
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client = make_client()
-        self.logger = Mock(spec=logging.Logger)
+        self.logger = make_logger()
 
     def keeper(self, **settings):
         return GroupCardKeeper(

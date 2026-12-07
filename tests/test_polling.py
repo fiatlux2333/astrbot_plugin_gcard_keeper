@@ -1,7 +1,8 @@
 import asyncio
-import logging
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+
+from helpers import make_logger
 
 from config import PluginSettings
 from service import GroupCardKeeper
@@ -23,7 +24,7 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         )
         self.client.get_group_member_info = AsyncMock(return_value={"role": "admin"})
         self.client.set_group_card = AsyncMock()
-        self.logger = Mock(spec=logging.Logger)
+        self.logger = make_logger()
         self.keeper = self.make_keeper(poll_guilds=["123"])
 
     def make_keeper(self, self_id=10, **config):

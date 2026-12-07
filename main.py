@@ -22,7 +22,7 @@ except ImportError:
     "astrbot_plugin_gcard_keeper",
     "Yis_Rime, fiatlux2333",
     "检测群名片变更，支持通知、机器人名片保护、违规名片恢复、成员名片锁定、通用名片恢复和定时轮询检测。",
-    "1.3.5",
+    "1.3.6",
 )
 class GroupCardKeeperPlugin(Star):
     def __init__(

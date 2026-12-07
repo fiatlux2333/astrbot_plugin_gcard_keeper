@@ -1,13 +1,12 @@
 import asyncio
 import gc
-import logging
 import unittest
 import weakref
 from collections import deque
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
-from helpers import FakeBot
+from helpers import FakeBot, make_logger
 from test_lifecycle import Plugin
 
 from config import PluginSettings
@@ -53,7 +52,7 @@ def make_client():
 class RegressionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client = make_client()
-        self.logger = Mock(spec=logging.Logger)
+        self.logger = make_logger()
         self.settings = {"poll_enabled": True, "poll_guilds": ["123"]}
 
     def keeper(self, **settings):

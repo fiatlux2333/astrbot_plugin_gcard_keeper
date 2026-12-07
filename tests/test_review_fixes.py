@@ -1,10 +1,10 @@
 """v1.3.5 审查回归：事件交错、回声生命周期与普通成员退群。"""
 
 import asyncio
-import logging
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
+from helpers import make_logger
 from test_regressions import make_client, notice
 
 from config import PluginSettings
@@ -20,7 +20,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             PluginSettings.from_mapping(options),
             self.client,
             10,
-            Mock(spec=logging.Logger),
+            make_logger(),
         )
 
     async def test_forbidden_uses_latest_legal_old_value_after_queued_valid_notice(
