@@ -42,22 +42,27 @@
     "default": []
   },
   "forbidden_keywords": {
-    "type": "list",
+    "type": "template_list",
     "description": "各群违规名片规则（正则）",
-    "hint": "配合「恢复违规成员名片」使用。每条规则填：\n• 群号 guild_id\n• 正则 pattern（Python 正则，例如 广告|引流|加微信）\n同一群可以加多条，命中任意一条就算违规。\n【推荐】不会写正则时，用简单关键词并用 | 连接，例如：广告|引流|加V|微信。无效正则会在日志报错并被忽略。",
+    "hint": "配合「恢复违规成员名片」使用。每条规则填：\n• 群号 guild_id\n• 正则 pattern（Python 正则，例如 广告|引流|加微信）\n同一群可以加多条，命中任意一条就算违规。\n【推荐】不会写正则时，用简单关键词并用 | 连接，例如：广告|引流|加V|微信。无效正则会在日志报错并被忽略。\n点击添加条目，分别填写各字段；旧版 JSON 规则会自动迁移。",
     "default": [],
-    "items": {
-      "type": "object",
-      "properties": {
-        "guild_id": {
-          "type": "string",
-          "description": "群号",
-          "hint": "要监管的 QQ 群号。"
-        },
-        "pattern": {
-          "type": "string",
-          "description": "违规关键词正则",
-          "hint": "Python 正则。例：广告|引流  或  (?i)色情（(?i) 表示不区分大小写）。"
+    "templates": {
+      "rule": {
+        "name": "违规名片规则",
+        "display_item": "guild_id",
+        "items": {
+          "guild_id": {
+            "type": "string",
+            "description": "群号",
+            "hint": "要监管的 QQ 群号。",
+            "default": ""
+          },
+          "pattern": {
+            "type": "string",
+            "description": "违规关键词正则",
+            "hint": "Python 正则。例：广告|引流  或  (?i)色情（(?i) 表示不区分大小写）。",
+            "default": ""
+          }
         }
       }
     }
@@ -75,27 +80,33 @@
     "default": false
   },
   "protected_members": {
-    "type": "list",
+    "type": "template_list",
     "description": "保护成员名片列表",
-    "hint": "配合「锁定指定成员名片」使用。每条填：\n• 群号 guild_id\n• QQ号 user_id\n• 期望名片 card（被改时改回这个）\n【推荐】只添加需要固定昵称的少数成员，不要把整群人都加进来。",
+    "hint": "配合「锁定指定成员名片」使用。每条填：\n• 群号 guild_id\n• QQ号 user_id\n• 期望名片 card（被改时改回这个）\n【推荐】只添加需要固定昵称的少数成员，不要把整群人都加进来。\n点击添加条目，分别填写各字段；旧版 JSON 规则会自动迁移。",
     "default": [],
-    "items": {
-      "type": "object",
-      "properties": {
-        "guild_id": {
-          "type": "string",
-          "description": "群号",
-          "hint": "该成员所在的 QQ 群号。"
-        },
-        "user_id": {
-          "type": "string",
-          "description": "成员QQ号",
-          "hint": "要锁定名片的成员 QQ 号。"
-        },
-        "card": {
-          "type": "string",
-          "description": "期望群名片",
-          "hint": "希望他一直显示的群名片，例如「小明」。"
+    "templates": {
+      "member": {
+        "name": "保护成员",
+        "display_item": "guild_id",
+        "items": {
+          "guild_id": {
+            "type": "string",
+            "description": "群号",
+            "hint": "该成员所在的 QQ 群号。",
+            "default": ""
+          },
+          "user_id": {
+            "type": "string",
+            "description": "成员QQ号",
+            "hint": "要锁定名片的成员 QQ 号。",
+            "default": ""
+          },
+          "card": {
+            "type": "string",
+            "description": "期望群名片",
+            "hint": "希望他一直显示的群名片，例如「小明」。",
+            "default": ""
+          }
         }
       }
     }
@@ -103,7 +114,7 @@
   "poll_enabled": {
     "type": "bool",
     "description": "定时轮询检测（兜底）",
-    "hint": "有时协议端会丢「名片变更」事件，插件收不到就不会恢复。打开后会定期主动查成员列表对比名片。\n会多调用接口，大群稍有压力。\n【推荐】发现「有时改了名片没被恢复」时开启；事件正常则可关闭。",
+    "hint": "有时协议端会丢「名片变更」事件，插件收不到就不会恢复。打开后会定期主动查成员列表对比名片。\n会多调用接口，大群稍有压力。\n【推荐】发现「有时改了名片没被恢复」时开启；事件正常则可关闭。\n已发现但恢复失败的名片会单独重试，无需打开全群轮询。",
     "default": false
   },
   "poll_interval": {
